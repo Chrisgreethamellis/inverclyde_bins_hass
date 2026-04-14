@@ -40,7 +40,7 @@ A Home Assistant custom integration that reads your bin collection schedule dire
    ```
 2. Restart Home Assistant.
 3. Go to **Settings → Devices & Services → Add Integration** and search for **Inverclyde Bin Collections**.
-4. Enter your postcode (e.g. `PA13 4PN`) and click **Submit**.
+4. Enter your postcode and click **Submit**.
 
 ## Example Lovelace card
 
@@ -48,9 +48,9 @@ A Home Assistant custom integration that reads your bin collection schedule dire
 type: entities
 title: Bin Collections
 entities:
-  - entity: sensor.inverclyde_bins_next_bin_collection_pa134pn
+  - entity: sensor.inverclyde_bins_next_bin_collection
     name: Next collection
-  - entity: sensor.inverclyde_bins_following_bin_collection_pa134pn
+  - entity: sensor.inverclyde_bins_following_bin_collection
     name: Following collection
 ```
 
@@ -60,14 +60,14 @@ Or with a Markdown card showing full details:
 type: markdown
 title: Bin Collections
 content: >
-  **Next:** {{ states('sensor.inverclyde_bins_next_bin_collection_pa134pn') }}
-  ({{ state_attr('sensor.inverclyde_bins_next_bin_collection_pa134pn', 'bin_types') }})
+  **Next:** {{ states('sensor.inverclyde_bins_next_bin_collection') }}
+  ({{ state_attr('sensor.inverclyde_bins_next_bin_collection', 'bin_types') }})
 
   **Following:** {{ states('sensor.inverclyde_bins_following_bin_collection_pa134pn') }}
-  ({{ state_attr('sensor.inverclyde_bins_following_bin_collection_pa134pn', 'bin_types') }})
+  ({{ state_attr('sensor.inverclyde_bins_following_bin_collection', 'bin_types') }})
 
   *Your regular collection day is
-  {{ state_attr('sensor.inverclyde_bins_next_bin_collection_pa134pn', 'uplift_day') }}.*
+  {{ state_attr('sensor.inverclyde_bins_next_bin_collection', 'uplift_day') }}.*
 ```
 
 ## Example automation — reminder the evening before
@@ -77,7 +77,7 @@ alias: Bin collection reminder
 trigger:
   - platform: template
     value_template: >
-      {% set next = states('sensor.inverclyde_bins_next_bin_collection_pa134pn') %}
+      {% set next = states('sensor.inverclyde_bins_next_bin_collection') %}
       {% if next not in ('unknown', 'unavailable') %}
         {% set collection_date = strptime(next, '%A %dth %B %Y') %}
         {{ (collection_date - now()).days == 1 and now().hour == 18 }}
@@ -89,9 +89,9 @@ action:
     data:
       title: "🗑️ Bin reminder"
       message: >
-        Put the {{ state_attr('sensor.inverclyde_bins_next_bin_collection_pa134pn', 'bin_types') }}
+        Put the {{ state_attr('sensor.inverclyde_bins_next_bin_collection', 'bin_types') }}
         out tonight — collection is tomorrow
-        ({{ states('sensor.inverclyde_bins_next_bin_collection_pa134pn') }}).
+        ({{ states('sensor.inverclyde_bins_next_bin_collection') }}).
 ```
 
 ## Notes
