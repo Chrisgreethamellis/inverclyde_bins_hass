@@ -25,16 +25,20 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 HEADERS = {
-    "Content-Type": "application/json",
+    "Content-Type": "application/json; charset=UTF-8",
     "Accept": "application/json, text/javascript, */*; q=0.01",
+    "Accept-Language": "en-GB,en-US;q=0.9,en;q=0.8",
     "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/120.0.0.0 Safari/537.36"
+        "Chrome/146.0.0.0 Safari/537.36"
     ),
     "Origin": "https://maps.inverclyde.gov.uk",
     "Referer": "https://maps.inverclyde.gov.uk/noticeboard8/noticeboard.aspx",
     "X-Requested-With": "XMLHttpRequest",
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-origin",
 }
 
 # Basic UK postcode format validation
@@ -101,11 +105,16 @@ class InverclydeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """
         session = async_get_clientsession(self.hass)
 
-        # Step 1: QuickSearch
+        import json as _json
+        # Step 1: QuickSearch — standard JSON body, charset=UTF-8
+        qs_body = _json.dumps(
+            {"searchId": SEARCH_ID, "filter": postcode, "startIndex": 0, "endIndex": 49},
+            separators=(",", ":"),
+        ).encode("utf-8")
         try:
             async with session.post(
                 QUICKSEARCH_URL,
-                json={"searchId": SEARCH_ID, "filter": postcode, "startIndex": 0, "endIndex": 49},
+                data=qs_body,
                 headers=HEADERS,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
@@ -125,16 +134,17 @@ class InverclydeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if easting is None or northing is None:
             return "postcode_not_found"
 
-        # Step 2: Check bin overlay returns data
+        # Step 2: Bin overlay — non-standard unquoted-key body, exactly as the browser sends it
+        lk_body = (
+            f"{{localKnowledgeID:{LOCAL_KNOWLEDGE_ID},"
+            f"overlayNo:{BIN_OVERLAY_NO},"
+            f"x:{float(easting)},"
+            f"y:{float(northing)}}}"
+        ).encode("utf-8")
         try:
             async with session.post(
                 LOCAL_KNOWLEDGE_URL,
-                json={
-                    "localKnowledgeID": LOCAL_KNOWLEDGE_ID,
-                    "overlayNo": BIN_OVERLAY_NO,
-                    "x": float(easting),
-                    "y": float(northing),
-                },
+                data=lk_body,
                 headers=HEADERS,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:

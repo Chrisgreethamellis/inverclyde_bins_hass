@@ -31,17 +31,23 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Headers matched exactly to what the browser sends (from HAR capture).
+# Content-Type MUST include charset=UTF-8 — the server rejects plain application/json.
 HEADERS = {
-    "Content-Type": "application/json",
+    "Content-Type": "application/json; charset=UTF-8",
     "Accept": "application/json, text/javascript, */*; q=0.01",
+    "Accept-Language": "en-GB,en-US;q=0.9,en;q=0.8",
     "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/120.0.0.0 Safari/537.36"
+        "Chrome/146.0.0.0 Safari/537.36"
     ),
     "Origin": "https://maps.inverclyde.gov.uk",
     "Referer": "https://maps.inverclyde.gov.uk/noticeboard8/noticeboard.aspx",
     "X-Requested-With": "XMLHttpRequest",
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-origin",
 }
 
 
@@ -94,16 +100,16 @@ class InverclydeCoordinator(DataUpdateCoordinator):
         # Normalise postcode: remove spaces and uppercase
         postcode = self._postcode.replace(" ", "").upper()
 
-        payload = {
-            "searchId": SEARCH_ID,
-            "filter": postcode,
-            "startIndex": 0,
-            "endIndex": 49,
-        }
+        # Send as a raw string body — the browser sends standard JSON here
+        import json as _json
+        body = _json.dumps(
+            {"searchId": SEARCH_ID, "filter": postcode, "startIndex": 0, "endIndex": 49},
+            separators=(",", ":"),
+        ).encode("utf-8")
 
         try:
             async with self._session.post(
-                QUICKSEARCH_URL, json=payload, headers=HEADERS, timeout=aiohttp.ClientTimeout(total=30)
+                QUICKSEARCH_URL, data=body, headers=HEADERS, timeout=aiohttp.ClientTimeout(total=30)
             ) as resp:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
@@ -137,18 +143,19 @@ class InverclydeCoordinator(DataUpdateCoordinator):
 
     async def _async_get_bin_data(self, easting: float, northing: float) -> dict[str, Any]:
         """Fetch bin collection data for the given coordinates."""
-        # NOTE: The API expects the payload without quoted keys (non-standard JSON)
-        # but aiohttp serialises to valid JSON which the server also accepts.
-        payload = {
-            "localKnowledgeID": LOCAL_KNOWLEDGE_ID,
-            "overlayNo": BIN_OVERLAY_NO,
-            "x": easting,
-            "y": northing,
-        }
+        # IMPORTANT: The browser sends non-standard JSON with unquoted keys for this endpoint,
+        # e.g. {localKnowledgeID:3,overlayNo:20,x:236131.0644,y:670213.7981}
+        # We replicate this exactly to avoid the server rejecting the request.
+        body = (
+            f"{{localKnowledgeID:{LOCAL_KNOWLEDGE_ID},"
+            f"overlayNo:{BIN_OVERLAY_NO},"
+            f"x:{easting},"
+            f"y:{northing}}}"
+        ).encode("utf-8")
 
         try:
             async with self._session.post(
-                LOCAL_KNOWLEDGE_URL, json=payload, headers=HEADERS, timeout=aiohttp.ClientTimeout(total=30)
+                LOCAL_KNOWLEDGE_URL, data=body, headers=HEADERS, timeout=aiohttp.ClientTimeout(total=30)
             ) as resp:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
