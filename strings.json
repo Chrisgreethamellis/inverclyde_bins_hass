@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Inverclyde Bin Collections",
+        "description": "Enter your Inverclyde postcode to look up your bin collection schedule. Example: PA13 4PN",
+        "data": {
+          "postcode": "Postcode"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to connect to the Inverclyde Council website. Please check your internet connection and try again.",
+      "invalid_postcode": "The postcode format is not valid. Please enter a postcode in the format PA13 4PN.",
+      "postcode_not_found": "No addresses were found for this postcode. Please check the postcode is within the Inverclyde council area.",
+      "no_bin_data": "Your address was found but no bin collection data is available for it. The postcode may not be served by Inverclyde Council.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This postcode is already configured."
+    }
+  }
+}
