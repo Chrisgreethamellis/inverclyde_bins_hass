@@ -1,55 +1,94 @@
 """Config flow for Inverclyde Bin Collections."""
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import re
 from typing import Any
 
-import aiohttp
 import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResult
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
+    BIN_OVERLAY_NO,
     CONF_POSTCODE,
     DOMAIN,
     LOCAL_KNOWLEDGE_ID,
     LOCAL_KNOWLEDGE_URL,
     QUICKSEARCH_URL,
     SEARCH_ID,
-    BIN_OVERLAY_NO,
+    SERVER_HOST,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-HEADERS = {
-    "Content-Type": "application/json; charset=UTF-8",
-    "Accept": "application/json, text/javascript, */*; q=0.01",
-    "Accept-Language": "en-GB,en-US;q=0.9,en;q=0.8",
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/146.0.0.0 Safari/537.36"
+CURL_BASE = [
+    "curl",
+    "--http1.1",
+    "--tlsv1.2",
+    "--silent",
+    "--compressed",
+    "--max-time", "30",
+    "--header", "Accept: application/json, text/javascript, */*; q=0.01",
+    "--header", "Accept-Language: en-GB,en-US;q=0.9,en;q=0.8",
+    "--header", f"Origin: https://{SERVER_HOST}",
+    "--header", f"Referer: https://{SERVER_HOST}/noticeboard8/noticeboard.aspx",
+    "--header", "X-Requested-With: XMLHttpRequest",
+    "--header", "Sec-Fetch-Dest: empty",
+    "--header", "Sec-Fetch-Mode: cors",
+    "--header", "Sec-Fetch-Site: same-origin",
+    "--header", (
+        "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
     ),
-    "Origin": "https://maps.inverclyde.gov.uk",
-    "Referer": "https://maps.inverclyde.gov.uk/noticeboard8/noticeboard.aspx",
-    "X-Requested-With": "XMLHttpRequest",
-    "Sec-Fetch-Dest": "empty",
-    "Sec-Fetch-Mode": "cors",
-    "Sec-Fetch-Site": "same-origin",
-}
+]
 
-# Basic UK postcode format validation
-POSTCODE_RE = re.compile(
-    r"^[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$", re.IGNORECASE
-)
+POSTCODE_RE = re.compile(r"^[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$", re.IGNORECASE)
 
 
 def _normalise_postcode(postcode: str) -> str:
-    """Return the postcode in uppercase with no spaces."""
     return postcode.strip().replace(" ", "").upper()
+
+
+async def _curl_post(url: str, body: str, label: str):
+    """Returns (parsed_json, None) or (None, error_key)."""
+    cmd = CURL_BASE + [
+        "--header", "Content-Type: application/json; charset=UTF-8",
+        "--data-raw", body,
+        url,
+    ]
+    _LOGGER.debug("[%s] curl POST %s", label, url)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=35)
+    except asyncio.TimeoutError:
+        _LOGGER.error("[%s] curl timed out", label)
+        return None, "cannot_connect"
+    except FileNotFoundError:
+        _LOGGER.error("[%s] curl not found in container", label)
+        return None, "cannot_connect"
+    except Exception as err:
+        _LOGGER.exception("[%s] subprocess error: %s", label, err)
+        return None, "cannot_connect"
+
+    if proc.returncode != 0:
+        _LOGGER.error("[%s] curl exit %d: %s", label, proc.returncode,
+                      stderr.decode(errors="replace").strip())
+        return None, "cannot_connect"
+
+    raw = stdout.decode(errors="replace").strip()
+    try:
+        return json.loads(raw), None
+    except json.JSONDecodeError:
+        _LOGGER.error("[%s] bad JSON: %s", label, raw[:300])
+        return None, "cannot_connect"
 
 
 class InverclydeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -57,25 +96,18 @@ class InverclydeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle the initial step."""
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         errors: dict[str, str] = {}
 
         if user_input is not None:
             postcode = user_input[CONF_POSTCODE].strip()
-
             if not POSTCODE_RE.match(postcode):
                 errors[CONF_POSTCODE] = "invalid_postcode"
             else:
                 normalised = _normalise_postcode(postcode)
-
-                # Check we haven't already set up this postcode
                 await self.async_set_unique_id(normalised)
                 self._abort_if_unique_id_configured()
 
-                # Validate the postcode returns bin data
                 error = await self._async_validate_postcode(normalised)
                 if error:
                     errors[CONF_POSTCODE] = error
@@ -87,73 +119,42 @@ class InverclydeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_POSTCODE): str,
-                }
-            ),
+            data_schema=vol.Schema({vol.Required(CONF_POSTCODE): str}),
             errors=errors,
-            description_placeholders={
-                "example": "PA13 4PN",
-            },
+            description_placeholders={"example": "PA13 4PN"},
         )
 
     async def _async_validate_postcode(self, postcode: str) -> str | None:
-        """
-        Validate the postcode by running the two-step API lookup.
-        Returns an error key string on failure, or None on success.
-        """
-        session = async_get_clientsession(self.hass)
-
-        import json as _json
-        # Step 1: QuickSearch — standard JSON body, charset=UTF-8
-        qs_body = _json.dumps(
+        # Step 1: QuickSearch
+        qs_body = json.dumps(
             {"searchId": SEARCH_ID, "filter": postcode, "startIndex": 0, "endIndex": 49},
             separators=(",", ":"),
-        ).encode("utf-8")
-        try:
-            async with session.post(
-                QUICKSEARCH_URL,
-                data=qs_body,
-                headers=HEADERS,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                resp.raise_for_status()
-                data = await resp.json(content_type=None)
-        except aiohttp.ClientError:
-            return "cannot_connect"
+        )
+        qs_data, err = await _curl_post(QUICKSEARCH_URL, qs_body, "QuickSearch")
+        if err:
+            return err
 
-        results = data.get("d", {}).get("Data", [])
+        results = (qs_data or {}).get("d", {}).get("Data", [])
         if not results:
             return "postcode_not_found"
 
-        first = results[0]
-        columns = {col["Name"]: col["Value"] for col in first.get("Columns", [])}
-        easting = columns.get("E")
-        northing = columns.get("N")
+        columns = {col["Name"]: col["Value"] for col in results[0].get("Columns", [])}
+        easting, northing = columns.get("E"), columns.get("N")
         if easting is None or northing is None:
             return "postcode_not_found"
 
-        # Step 2: Bin overlay — non-standard unquoted-key body, exactly as the browser sends it
+        # Step 2: Bin overlay
         lk_body = (
             f"{{localKnowledgeID:{LOCAL_KNOWLEDGE_ID},"
             f"overlayNo:{BIN_OVERLAY_NO},"
             f"x:{float(easting)},"
             f"y:{float(northing)}}}"
-        ).encode("utf-8")
-        try:
-            async with session.post(
-                LOCAL_KNOWLEDGE_URL,
-                data=lk_body,
-                headers=HEADERS,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                resp.raise_for_status()
-                data = await resp.json(content_type=None)
-        except aiohttp.ClientError:
-            return "cannot_connect"
+        )
+        lk_data, err = await _curl_post(LOCAL_KNOWLEDGE_URL, lk_body, "LocalKnowledge")
+        if err:
+            return err
 
-        fmn = data.get("d", {}).get("FMNResults", [])
+        fmn = (lk_data or {}).get("d", {}).get("FMNResults", [])
         if not fmn or not fmn[0].get("Items"):
             return "no_bin_data"
 
